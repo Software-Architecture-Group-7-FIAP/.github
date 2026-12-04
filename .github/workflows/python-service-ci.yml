@@ -64,6 +64,9 @@ jobs:
   sonar:
     name: sonar
     needs: quality
+    # Plano Free do SonarQube Cloud analisa apenas pull requests e a branch principal.
+    # Em push para outras branches (ex.: develop) o job fica "skipped", o que satisfaz o check obrigatorio.
+    if: github.event_name == 'pull_request' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
