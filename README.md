@@ -6,7 +6,7 @@ Repositório compartilhado da organização para a Fase 4 do Tech Challenge SOAT
 
 | Caminho | Descrição |
 |---|---|
-| `.github/workflows/python-service-ci.yml` | CI reutilizável dos microsserviços Python: lint, formatação, testes com gate de 80% e build da imagem Docker |
+| `.github/workflows/python-service-ci.yml` | CI reutilizável dos microsserviços Python: lint, formatação, testes com gate de 80%, análise SonarQube Cloud com quality gate e build da imagem Docker |
 
 ## Como um serviço usa a CI
 
@@ -25,9 +25,10 @@ jobs:
     uses: Software-Architecture-Group-7-FIAP/.github/.github/workflows/python-service-ci.yml@main
     with:
       image-name: <servico>
+    secrets: inherit
 ```
 
-O serviço precisa expor as tarefas `poe` `lint`, `format-check` e `test` no `pyproject.toml` (ver `os-service`).
+O serviço precisa expor as tarefas `poe` `lint`, `format-check` e `test` no `pyproject.toml` e ter um `sonar-project.properties` (ver `os-service`). O secret `SONAR_TOKEN` é da organização e precisa estar liberado para o repo.
 
 ## Convenções
 
