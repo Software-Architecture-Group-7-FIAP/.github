@@ -1,6 +1,9 @@
-# Workflow reutilizavel de CI para os microsservicos Python (Fase 4).
-# Cada servico chama este arquivo; os passos apenas executam tarefas `poe`,
+# Workflow reutilizavel de CI/CD para os microsservicos Python (Fase 4).
+# Cada servico chama este arquivo; os passos de qualidade apenas executam tarefas `poe`,
 # que sao os mesmos comandos usados localmente.
+#
+# CD (so em push): develop -> environment hml, main -> environment prod.
+# O chamador precisa conceder: contents: read, packages: write, id-token: write.
 name: python-service-ci
 
 on:
@@ -51,15 +54,31 @@ jobs:
     needs: quality
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    env:
+      PUSH_IMAGE: ${{ github.event_name == 'push' }}
+      SERVICE: ${{ inputs.image-name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Image name (GHCR exige minusculas)
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$SERVICE" >> "$GITHUB_ENV"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - name: Build image (no push)
+      - name: Log in to GHCR
+        if: env.PUSH_IMAGE == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build image (push only on push events)
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          push: false
-          tags: ${{ inputs.image-name }}:${{ github.sha }}
+          push: ${{ env.PUSH_IMAGE == 'true' }}
+          tags: ${{ env.IMAGE }}:sha-${{ github.sha }}
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -86,3 +105,74 @@ jobs:
         with:
           args: >
             -Dsonar.qualitygate.wait=true
+
+  deploy:
+    name: deploy
+    needs: build
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    environment:
+      name: ${{ github.ref == 'refs/heads/main' && 'prod' || 'hml' }}
+      url: ${{ steps.smoke.outputs.url }}
+    concurrency:
+      group: deploy-${{ github.repository }}-${{ github.ref }}
+      cancel-in-progress: false
+    env:
+      SERVICE: ${{ inputs.image-name }}
+      ENVIRONMENT: ${{ github.ref == 'refs/heads/main' && 'prod' || 'hml' }}
+      AWS_REGION: us-east-1
+      ROLE_ARN: arn:aws:iam::035611741563:role/auto-shop-github-deploy
+      KUBECONFIG_PARAMETER: /auto-shop/k3s/kubeconfig
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ env.ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Kubeconfig (SSM) and cluster check
+        run: |
+          kc="$RUNNER_TEMP/kubeconfig"
+          aws ssm get-parameter --name "$KUBECONFIG_PARAMETER" --with-decryption \
+            --query Parameter.Value --output text > "$kc"
+          chmod 600 "$kc"
+          echo "KUBECONFIG=$kc" >> "$GITHUB_ENV"
+          if ! KUBECONFIG="$kc" kubectl get --raw /readyz --request-timeout=10s >/dev/null; then
+            echo "::error::Cluster inacessivel. A plataforma esta desligada? Rode o workflow platform (up) no k8s-infra e re-execute este job."
+            exit 1
+          fi
+      - name: Apply k8s/overlays/${{ env.ENVIRONMENT }} with the new image
+        run: |
+          # Kustomization temporaria por cima do overlay: injeta a imagem imutavel deste commit.
+          mkdir -p .release
+          cat > .release/kustomization.yaml <<EOF
+          apiVersion: kustomize.config.k8s.io/v1beta1
+          kind: Kustomization
+          resources:
+            - ../k8s/overlays/$ENVIRONMENT
+          images:
+            - name: $SERVICE
+              newName: ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$SERVICE
+              newTag: sha-$GITHUB_SHA
+          EOF
+          kubectl apply -k .release
+          kubectl -n "auto-shop-$ENVIRONMENT" rollout status "deployment/$SERVICE" --timeout=180s
+      - name: Smoke test (via ingress)
+        id: smoke
+        run: |
+          host=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}' | sed -E 's#https://([^:/]+).*#\1#')
+          url="http://$host/$ENVIRONMENT/$SERVICE"
+          curl -fsS --retry 10 --retry-all-errors --retry-delay 3 "$url/health/ready"
+          echo
+          echo "url=$url/docs" >> "$GITHUB_OUTPUT"
+          echo "Deploy de \`$SERVICE\` em **$ENVIRONMENT**: $url/docs" >> "$GITHUB_STEP_SUMMARY"
+      - name: Diagnostics on failure
+        if: failure()
+        run: |
+          [ -s "${KUBECONFIG:-}" ] || exit 0
+          kubectl -n "auto-shop-$ENVIRONMENT" get pods,ingress -o wide || true
+          kubectl -n "auto-shop-$ENVIRONMENT" describe deployment "$SERVICE" | tail -20 || true
+          kubectl -n "auto-shop-$ENVIRONMENT" get events --sort-by=.lastTimestamp | tail -20 || true
