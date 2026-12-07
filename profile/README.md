@@ -4,46 +4,30 @@ Tech Challenge da Pós Tech FIAP em Arquitetura de Software (SOAT), Fase 4. O mo
 
 ```mermaid
 flowchart TB
-    cliente([Cliente])
-    admin([Funcionário])
-    mp[Mercado Pago]
-    gw[API Gateway<br/>HTTPS]
-    auth[lambda-auth<br/>CPF para JWT]
+    cliente([Cliente]) & admin([Funcionário]) --> gw[API Gateway<br/>HTTPS]
+    gw -- login por CPF --> auth[lambda-auth]
+    gw --> bill & os & exec
+    auth -- REST --> os
 
     subgraph k3s["Kubernetes (k3s na EC2)"]
-        os[os-service<br/>OS, clientes e orquestrador da saga]
         bill[billing-service<br/>orçamento e pagamento]
+        os[os-service<br/>OS, clientes e orquestrador da saga]
         exec[execution-service<br/>fila, catálogo e estoque]
     end
 
-    aurora[(Aurora PostgreSQL)]
-    ddbB[(DynamoDB<br/>billing)]
-    ddbE[(DynamoDB<br/>execution)]
-    qB[[SQS billing]]
-    qE[[SQS execution]]
-    sns{{SNS eventos}}
-    qO[[SQS os]]
+    os -- "REST: cotação" --> exec
+    bill -- REST --> mp([Mercado Pago])
+    bill --> ddbB[(DynamoDB<br/>billing)]
+    os --> aurora[(Aurora<br/>PostgreSQL)]
+    exec --> ddbE[(DynamoDB<br/>execution)]
 
-    cliente --> gw
-    admin --> gw
-    gw --> auth
-    gw --> os & bill & exec
-    auth -- REST --> os
-    os -- REST: cotação --> exec
-    bill <-- REST --> mp
-
-    os == comandos ==> qB & qE
-    qB ==> bill
-    qE ==> exec
-    bill & exec == eventos ==> sns
-    sns ==> qO ==> os
-
-    os --- aurora
-    bill --- ddbB
-    exec --- ddbE
+    bus[["Mensageria FIFO<br/>SQS: uma fila por serviço, com DLQ<br/>SNS: tópico de eventos"]]
+    bill <== "comandos e eventos" ==> bus
+    os <== "comandos e eventos" ==> bus
+    exec <== "comandos e eventos" ==> bus
 ```
 
-Linhas finas: chamadas síncronas. Linhas grossas: mensagens. Cada banco só é acessado pelo próprio serviço. Os três serviços enviam traces, logs e métricas ao New Relic.
+Linhas finas: chamadas síncronas. Linhas grossas: mensagens. O `os-service` envia comandos; os outros dois respondem com eventos. Cada banco só é acessado pelo próprio serviço. Os três serviços enviam traces, logs e métricas ao New Relic.
 
 **[Arquitetura: divisão dos serviços, saga, tecnologias e decisões](https://github.com/Software-Architecture-Group-7-FIAP/.github/blob/main/docs/arquitetura.md)**
 
