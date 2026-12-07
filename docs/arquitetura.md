@@ -1,0 +1,128 @@
+# Arquitetura da Fase 4
+
+O diagrama geral está na [página da organização](https://github.com/Software-Architecture-Group-7-FIAP). Os detalhes de cada serviço ficam no README do repositório dele.
+
+## Divisão dos microsserviços
+
+A divisão segue os contextos de negócio que já existiam como módulos no monólito. Cada serviço cuida de uma área da oficina e é o único dono dos seus dados.
+
+| Serviço | Área da oficina | Módulos do monólito que absorveu | Por que é separado |
+|---|---|---|---|
+| `os-service` | Atendimento | cliente, veículo, ordem de serviço, autenticação | Dono do status oficial da OS. Por isso também coordena a saga. |
+| `billing-service` | Cobrança | orçamento, faturamento | Lida com dinheiro e com um sistema externo (Mercado Pago). Uma queda do pagamento não para a oficina. |
+| `execution-service` | Oficina | execução, estoque, produtos, catálogo de serviços | O estoque é consumido pelo reparo, então os dois mudam na mesma transação. |
+
+Ficaram fora da migração: fornecedores, compras, PDF e e-mail. "Aguardando compra" continua existindo e é liberado pela reposição de estoque.
+
+## Comunicação
+
+| De | Para | Como | Por quê |
+|---|---|---|---|
+| `os-service` | `execution-service` | REST (cotação) | O funcionário espera a resposta com os preços do catálogo |
+| `lambda-auth` | `os-service` | REST (consulta do cliente) | O login precisa do dado atual |
+| `billing-service` | Mercado Pago | REST | API do provedor |
+| `os-service` | `billing-service` e `execution-service` | Comandos, direto na fila SQS de cada um | O serviço pode estar fora do ar; a mensagem espera |
+| `billing-service` e `execution-service` | `os-service` | Eventos, por um tópico SNS que alimenta a fila dele | Quem publica não conhece o orquestrador |
+
+Nenhum serviço acessa o banco de outro.
+
+## Saga
+
+**Estratégia: orquestrada, com o orquestrador no `os-service`.** Ele já é dono do status da OS, então estado e compensações ficam num lugar só, fáceis de testar, consultar e monitorar.
+
+Caminho normal: orçamento -> aprovação do cliente -> estoque e pagamento em paralelo -> fila da oficina -> reparo -> entrega.
+
+| Falha | Compensação |
+|---|---|
+| Cliente recusa o orçamento | O orçamento é encerrado e a OS volta a "Em diagnóstico" |
+| Pagamento recusado | Libera o estoque, cancela o orçamento e a OS volta a "Em diagnóstico" |
+| Cancelamento depois de pago, antes do reparo | Tira da fila, libera o estoque e reembolsa |
+| Falta de peça | Não desfaz: a OS espera em "Aguardando compra" até a reposição |
+| Serviço fora do ar | As mensagens esperam na fila e a saga continua quando ele volta |
+| Erro ao processar uma mensagem | Abre um alerta e tenta de novo. Depois de 5 tentativas, a mensagem vai para a DLQ e pode ser reenviada |
+
+Depois de compensada, a OS aceita um novo orçamento. Diagrama de sequência, estados, garantias e ADR: [README do os-service](https://github.com/Software-Architecture-Group-7-FIAP/os-service#saga).
+
+## Tecnologias
+
+| Escolha | Motivo |
+|---|---|
+| Python 3.12 + FastAPI | Reaproveita as regras e os testes do monólito. Gera o Swagger a partir do código. |
+| Arquitetura hexagonal em cada serviço | O domínio é testado sem banco, fila ou provedor de pagamento |
+| Aurora PostgreSQL Serverless v2 (`os-service`) | Cliente, veículo, OS e histórico são relacionados, e a saga é gravada na mesma transação da OS. Gerenciado, e pausa sem uso. |
+| DynamoDB (`billing-service`, `execution-service`) | Acesso sempre por chave. A escrita condicional resolve a concorrência no pagamento e no estoque. Custo zero parado. |
+| SQS e SNS FIFO | Gerenciados, com ordem por OS e DLQ |
+| k3s numa EC2 | Kubernetes completo por uma fração do custo do EKS |
+| Terraform | Cada repositório cria a própria infraestrutura e lê o que precisa da plataforma pelo SSM |
+| SonarQube Cloud, Bandit e pip-audit | Verificação de qualidade e segurança em todo PR |
+| New Relic | Continuidade da Fase 3, agora com rastreamento distribuído |
+
+## CI/CD e ambientes
+
+Cada serviço tem o seu pipeline, que chama o [workflow reutilizável](../.github/workflows/python-service-ci.yml): lint, scan de segurança, testes com mínimo de 80% de cobertura, Sonar, imagem Docker e deploy no Kubernetes.
+
+- `develop` publica em hml e `main` publica em prod, os dois automáticos. As branches são protegidas: PR obrigatório e checks verdes.
+- hml e prod ficam no mesmo cluster, em namespaces separados. Tabelas, filas e segredos da aplicação também são separados. O Aurora é um cluster só, com banco e usuário por ambiente.
+- Para testar localmente, `uv run poe deploy-local` em cada serviço sobe o sistema no k3d, com filas emuladas e um simulador de pagamento.
+
+## Segurança
+
+| Quem | Como entra |
+|---|---|
+| Funcionário | Login no `os-service`; JWT validado em cada serviço |
+| Cliente consultando a OS | CPF na `lambda-auth`; JWT de 15 minutos, validado no gateway e de novo no `os-service`. Só leitura. |
+| Cliente aprovando o orçamento | Link com token aleatório, válido por 7 dias. Só o hash é guardado. |
+| Serviço para serviço | Token próprio por serviço. As rotas `/internal` não passam pelo gateway. |
+
+Os segredos ficam no SSM Parameter Store. O GitHub acessa a AWS por OIDC, sem chave guardada.
+
+## Observabilidade
+
+- Um trace atravessa os três serviços, inclusive pelas filas. `saga_id` e `service_order_id` juntam todos os traces e logs de uma OS.
+- Dashboard "Auto Shop - Saga": sagas concluídas e compensadas, volume diário de OS, tempo médio por status, latência, erros, CPU, memória e pods prontos.
+- Alertas: falha em mensagem da saga, taxa de erro e latência.
+- CPF, nome, texto de erro e o token do orçamento não são enviados.
+
+## Decisões (ADRs)
+
+### 1. k3s numa EC2 no lugar do EKS
+- **Contexto**: créditos da AWS limitados. O EKS cobra pelo plano de controle mesmo sem uso.
+- **Decisão**: um nó k3s, ligado só quando necessário.
+- **Consequência**: os manifests continuam padrão e o HPA escala os pods, mas não há alta disponibilidade do nó.
+
+### 2. Um banco gerenciado por serviço
+- **Contexto**: a Fase 3 pede banco gerenciado; a Fase 4 pede um por serviço, com SQL e NoSQL.
+- **Decisão**: Aurora para a OS e DynamoDB para os outros dois, cada um criado pelo Terraform do próprio serviço.
+- **Consequência**: não há consulta cruzada entre bancos. O que um serviço precisa do outro vem por API ou mensagem.
+
+### 3. Saga orquestrada
+Está no [README do os-service](https://github.com/Software-Architecture-Group-7-FIAP/os-service#adr-saga-orquestrada).
+
+### 4. SQS/SNS FIFO com outbox
+- **Contexto**: gravar no banco e enviar a mensagem são duas operações. Uma queda no meio perderia a mensagem.
+- **Decisão**: a mensagem é gravada na mesma transação do dado e enviada em seguida. As filas são FIFO, com grupo igual ao id da OS.
+- **Consequência**: uma mensagem pode ser entregue duas vezes, então todo consumidor é idempotente.
+
+### 5. Login do cliente consulta a API do os-service
+- **Contexto**: na Fase 3 a Lambda lia a tabela de clientes, que agora pertence ao `os-service`.
+- **Decisão**: chamada síncrona à API interna dele.
+- **Consequência**: um cliente recém-cadastrado já consegue entrar, mas o login depende do `os-service` no ar.
+
+### 6. O pagamento é confirmado por consulta
+- **Contexto**: o retorno do checkout e o webhook chegam por rotas públicas, e qualquer um pode chamá-las.
+- **Decisão**: os dois só informam um id. O `billing-service` consulta o Mercado Pago com a própria credencial e confere o orçamento e o valor.
+- **Consequência**: um aviso falso não muda nada, e avisos repetidos são inofensivos.
+
+### 7. O trace viaja dentro da mensagem
+- **Contexto**: o agente do New Relic não propaga o trace por SQS e SNS, e o outbox envia fora da requisição original.
+- **Decisão**: a mensagem leva os cabeçalhos W3C do trace.
+- **Consequência**: cada ação humana começa um trace novo; os ids da saga e da OS ligam todos.
+
+As decisões da Fase 3 continuam no [repositório legado](https://github.com/Software-Architecture-Group-7-FIAP/auto-shop-system/tree/main/docs/architecture/decisions).
+
+## Limites conhecidos
+
+- **Nó único**: se a EC2 cair, o sistema para. As mensagens esperam na fila por até 14 dias.
+- **Plataforma desligada por padrão**, por custo. Os links só respondem com ela ligada.
+- **HTTP entre o gateway e a EC2**: não há domínio próprio nem certificado. Do cliente até o gateway é HTTPS.
+- **Reembolso pela API no sandbox**: o Mercado Pago recusa a chamada do vendedor de teste. Em hml o reembolso é feito pelo painel; o automático é demonstrado localmente, com o simulador.
