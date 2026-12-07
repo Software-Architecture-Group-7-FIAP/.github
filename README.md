@@ -6,7 +6,9 @@ Repositório compartilhado da organização para a Fase 4 do Tech Challenge SOAT
 
 | Caminho | Descrição |
 |---|---|
-| `.github/workflows/python-service-ci.yml` | CI reutilizável dos microsserviços Python: lint, formatação, testes com gate de 80%, renderização dos manifests Kustomize, análise SonarQube Cloud com quality gate e build da imagem Docker. Em push: publica a imagem no GHCR e faz o deploy no k3s (`develop` -> `hml`, `main` -> `prod`) |
+| `.github/workflows/python-service-ci.yml` | CI reutilizável dos microsserviços Python: lint, formatação, Bandit e pip-audit, testes com gate de 80%, renderização dos manifests Kustomize, análise SonarQube Cloud com quality gate e build da imagem Docker. Em push: publica a imagem no GHCR e faz o deploy no k3s (`develop` -> `hml`, `main` -> `prod`) |
+| [`profile/README.md`](profile/README.md) | Página da organização, com o diagrama geral |
+| [`docs/arquitetura.md`](docs/arquitetura.md) | Divisão dos serviços, comunicação, saga, tecnologias e decisões |
 
 ## Como um serviço usa a CI
 
@@ -30,7 +32,7 @@ jobs:
     secrets: inherit
 ```
 
-O serviço precisa expor as tarefas `poe` `lint`, `format-check`, `test` e `manifests` no `pyproject.toml` e ter um `sonar-project.properties` (ver `os-service`). O secret `SONAR_TOKEN` é da organização e precisa estar liberado para o repo.
+O serviço precisa expor as tarefas `poe` `lint`, `format-check`, `security`, `test` e `manifests` no `pyproject.toml` e ter um `sonar-project.properties` (ver `os-service`). O secret `SONAR_TOKEN` é da organização e precisa estar liberado para o repo.
 
 ## CD (job `deploy`)
 
