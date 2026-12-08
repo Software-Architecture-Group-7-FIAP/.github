@@ -132,4 +132,4 @@ As decisões da Fase 3 continuam no [repositório legado](https://github.com/Sof
 - **Plataforma desligada por padrão**, por custo. Os links só respondem com ela ligada.
 - **HTTP entre o gateway e a EC2**: o certificado fica na borda, não no nó. Do cliente até o gateway é HTTPS.
 - **SES em sandbox**, de propósito: só recebe e-mail quem tem o endereço verificado. Os clientes fictícios não geram e-mail para estranhos.
-- **Reembolso pela API no sandbox**: o Mercado Pago recusa a chamada do vendedor de teste. Em hml o reembolso é feito pelo painel; o automático é demonstrado localmente, com o simulador.
+- **Reembolso pela API no sandbox**: já funcionou em hml, mas o Mercado Pago também já recusou a chamada do vendedor de teste. Se recusar, o reembolso é feito pelo painel e a mensagem da DLQ é reenviada.
