@@ -40,7 +40,7 @@ Linhas finas: chamadas síncronas. Linhas grossas: mensagens. O `os-service` env
 | Painel | https://app-hml.oficina-workshop.com.br | https://app.oficina-workshop.com.br |
 | APIs | `https://api.oficina-workshop.com.br/hml` | `https://api.oficina-workshop.com.br/prod` |
 
-As APIs só respondem com a plataforma ligada.
+As APIs só respondem com a plataforma ligada. Prod entra no ar com a promoção para a `main`.
 
 ## Repositórios da Fase 4
 
