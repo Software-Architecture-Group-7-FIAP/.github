@@ -2,6 +2,22 @@
 
 O diagrama geral está na [página da organização](https://github.com/Software-Architecture-Group-7-FIAP). Os detalhes de cada serviço ficam no README do repositório dele.
 
+## Requisitos da Fase 4: onde estão
+
+| Requisito | Onde |
+|---|---|
+| 3 microsserviços, cada um com repositório, infra e banco próprios | `os-service`, `billing-service`, `execution-service`; `infra/terraform` de cada um |
+| Pelo menos um banco SQL e um NoSQL | Aurora PostgreSQL (`os-service`); DynamoDB (os outros dois) |
+| Nenhum serviço acessa o banco de outro | Só API ou mensagem |
+| REST e mensageria | Cotação e login por REST; comandos e eventos por SQS/SNS FIFO |
+| Saga com compensação, justificada no README | README do `os-service`, seções "Saga" e "ADR" |
+| Pagamento com Mercado Pago | `billing-service`, Checkout Pro |
+| Testes com 80% de cobertura por serviço | Gate na CI dos 3 serviços |
+| Um fluxo completo em BDD | `os-service/tests/bdd/saga.feature` |
+| Qualidade no CI | SonarQube Cloud, com quality gate obrigatório |
+| CI/CD independente, com deploy em Kubernetes | `ci.yml` de cada serviço |
+| Observabilidade da Fase 3 | New Relic, dashboard e alertas em `k8s-infra/terraform/observability` |
+
 ## Divisão dos microsserviços
 
 A divisão segue os contextos de negócio que já existiam como módulos no monólito. Cada serviço cuida de uma área da oficina e é o único dono dos seus dados.
@@ -75,8 +91,8 @@ Cada serviço tem o seu pipeline, que chama o [workflow reutilizável](../.githu
 |---|---|
 | Funcionário | Login no `os-service`; JWT validado em cada serviço |
 | Cliente consultando a OS | CPF na `lambda-auth`; JWT de 15 minutos, validado no gateway e de novo no `os-service`. Só leitura. |
-| Cliente aprovando o orçamento | Link com token aleatório, válido por 7 dias. Só o hash é guardado. |
-| Serviço para serviço | Token próprio por serviço. As rotas `/internal` não passam pelo gateway. |
+| Cliente aprovando o orçamento | Link com token aleatório, válido por 7 dias. O `billing-service` guarda só o hash; o `os-service` guarda o link, para o painel e o e-mail. |
+| Serviço para serviço | Token próprio por serviço e ambiente. O gateway não expõe `/internal`, mas a EC2 responde no IP público: quem protege é o token. |
 
 O CloudFront serve o `frontend` e encaminha as chamadas de API ao gateway no mesmo endereço, então não há CORS.
 
@@ -128,8 +144,15 @@ As decisões da Fase 3 continuam no [repositório legado](https://github.com/Sof
 
 ## Limites conhecidos
 
+Aceitos porque o ambiente é de estudo, sem dados nem dinheiro reais. Cada README repete os que valem para o próprio serviço.
+
+- **IAM por nó**: todos os pods usam a role da EC2. Um pod de hml consegue ler os segredos de prod.
+- **Prod sem proteção contra exclusão**: Aurora com backup de 1 dia e sem snapshot final; DynamoDB sem PITR.
+- **Um papel só**: todo funcionário logado faz tudo.
+- **Um pagamento recusado encerra o orçamento** e compensa a saga. O cliente precisa de um novo orçamento.
+- **Login por CPF** em prod é ligado depois do primeiro deploy da `lambda-auth` em prod (`customer_auth_environments`, no `k8s-infra`).
 - **Nó único**: se a EC2 cair, o sistema para. As mensagens esperam na fila por até 14 dias.
 - **Plataforma desligada por padrão**, por custo. Os links só respondem com ela ligada.
-- **HTTP entre o gateway e a EC2**: o certificado fica na borda, não no nó. Do cliente até o gateway é HTTPS.
+- **HTTP até a EC2**, vindo do gateway e da `lambda-auth` (que envia o CPF e o token interno): o certificado fica na borda, não no nó. Do cliente até o gateway é HTTPS.
 - **SES em sandbox**, de propósito: só recebe e-mail quem tem o endereço verificado. Os clientes fictícios não geram e-mail para estranhos.
 - **Reembolso pela API no sandbox**: já funcionou em hml, mas o Mercado Pago também já recusou a chamada do vendedor de teste. Se recusar, o reembolso é feito pelo painel e a mensagem da DLQ é reenviada.
