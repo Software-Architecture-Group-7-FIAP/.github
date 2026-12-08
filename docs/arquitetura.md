@@ -53,6 +53,7 @@ Depois de compensada, a OS aceita um novo orçamento. Diagrama de sequência, es
 | DynamoDB (`billing-service`, `execution-service`) | Acesso sempre por chave. A escrita condicional resolve a concorrência no pagamento e no estoque. Custo zero parado. |
 | SQS e SNS FIFO | Gerenciados, com ordem por OS e DLQ |
 | k3s numa EC2 | Kubernetes completo por uma fração do custo do EKS |
+| Angular 21 em S3 e CloudFront | Site estático, no ar mesmo com a plataforma desligada |
 | Terraform | Cada repositório cria a própria infraestrutura e lê o que precisa da plataforma pelo SSM |
 | SonarQube Cloud, Bandit e pip-audit | Verificação de qualidade e segurança em todo PR |
 | New Relic | Continuidade da Fase 3, agora com rastreamento distribuído |
@@ -73,6 +74,8 @@ Cada serviço tem o seu pipeline, que chama o [workflow reutilizável](../.githu
 | Cliente consultando a OS | CPF na `lambda-auth`; JWT de 15 minutos, validado no gateway e de novo no `os-service`. Só leitura. |
 | Cliente aprovando o orçamento | Link com token aleatório, válido por 7 dias. Só o hash é guardado. |
 | Serviço para serviço | Token próprio por serviço. As rotas `/internal` não passam pelo gateway. |
+
+O CloudFront serve o `frontend` e encaminha as chamadas de API ao gateway no mesmo endereço, então não há CORS.
 
 Os segredos ficam no SSM Parameter Store. O GitHub acessa a AWS por OIDC, sem chave guardada.
 
@@ -124,5 +127,5 @@ As decisões da Fase 3 continuam no [repositório legado](https://github.com/Sof
 
 - **Nó único**: se a EC2 cair, o sistema para. As mensagens esperam na fila por até 14 dias.
 - **Plataforma desligada por padrão**, por custo. Os links só respondem com ela ligada.
-- **HTTP entre o gateway e a EC2**: não há domínio próprio nem certificado. Do cliente até o gateway é HTTPS.
+- **HTTP entre o gateway e a EC2**: o certificado fica na borda, não no nó. Do cliente até o gateway é HTTPS.
 - **Reembolso pela API no sandbox**: o Mercado Pago recusa a chamada do vendedor de teste. Em hml o reembolso é feito pelo painel; o automático é demonstrado localmente, com o simulador.
