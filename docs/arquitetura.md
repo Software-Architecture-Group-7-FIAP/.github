@@ -12,7 +12,7 @@ A divisão segue os contextos de negócio que já existiam como módulos no mon�
 | `billing-service` | Cobrança | orçamento, faturamento | Lida com dinheiro e com um sistema externo (Mercado Pago). Uma queda do pagamento não para a oficina. |
 | `execution-service` | Oficina | execução, estoque, produtos, catálogo de serviços | O estoque é consumido pelo reparo, então os dois mudam na mesma transação. |
 
-Ficaram fora da migração: fornecedores, compras, PDF e e-mail. "Aguardando compra" continua existindo e é liberado pela reposição de estoque.
+Ficaram fora da migração: fornecedores, compras e PDF. "Aguardando compra" continua existindo e é liberado pela reposição de estoque.
 
 ## Comunicação
 
@@ -22,6 +22,7 @@ Ficaram fora da migração: fornecedores, compras, PDF e e-mail. "Aguardando com
 | `lambda-auth` | `os-service` | REST (consulta do cliente) | O login precisa do dado atual |
 | `billing-service` | Mercado Pago | REST | API do provedor |
 | `os-service` | `billing-service` e `execution-service` | Comandos, direto na fila SQS de cada um | O serviço pode estar fora do ar; a mensagem espera |
+| `os-service` | Cliente | E-mail a cada mudança de status: fila SQS, Lambda e SES | Uma falha no envio não trava a saga |
 | `billing-service` e `execution-service` | `os-service` | Eventos, por um tópico SNS que alimenta a fila dele | Quem publica não conhece o orquestrador |
 
 Nenhum serviço acessa o banco de outro.
@@ -37,6 +38,7 @@ Caminho normal: orçamento -> aprovação do cliente -> estoque e pagamento em p
 | Cliente recusa o orçamento | O orçamento é encerrado e a OS volta a "Em diagnóstico" |
 | Pagamento recusado | Libera o estoque, cancela o orçamento e a OS volta a "Em diagnóstico" |
 | Cancelamento depois de pago, antes do reparo | Tira da fila, libera o estoque e reembolsa |
+| A oficina não consegue concluir o reparo | Libera o estoque, reembolsa o valor total e a OS volta a "Em diagnóstico" |
 | Falta de peça | Não desfaz: a OS espera em "Aguardando compra" até a reposição |
 | Serviço fora do ar | As mensagens esperam na fila e a saga continua quando ele volta |
 | Erro ao processar uma mensagem | Abre um alerta e tenta de novo. Depois de 5 tentativas, a mensagem vai para a DLQ e pode ser reenviada |
@@ -63,6 +65,7 @@ Depois de compensada, a OS aceita um novo orçamento. Diagrama de sequência, es
 Cada serviço tem o seu pipeline, que chama o [workflow reutilizável](../.github/workflows/python-service-ci.yml): lint, scan de segurança, testes com mínimo de 80% de cobertura, Sonar, imagem Docker e deploy no Kubernetes.
 
 - `develop` publica em hml e `main` publica em prod, os dois automáticos. As branches são protegidas: PR obrigatório e checks verdes.
+- Terraform: todo PR valida. Depois do merge, a pipeline roda o `plan`, espera aprovação no GitHub e aplica exatamente aquele plano. O dashboard do New Relic é a exceção, aplicado à mão.
 - hml e prod ficam no mesmo cluster, em namespaces separados. Tabelas, filas e segredos da aplicação também são separados. O Aurora é um cluster só, com banco e usuário por ambiente.
 - Para testar localmente, `uv run poe deploy-local` em cada serviço sobe o sistema no k3d, com filas emuladas e um simulador de pagamento.
 
@@ -128,4 +131,5 @@ As decisões da Fase 3 continuam no [repositório legado](https://github.com/Sof
 - **Nó único**: se a EC2 cair, o sistema para. As mensagens esperam na fila por até 14 dias.
 - **Plataforma desligada por padrão**, por custo. Os links só respondem com ela ligada.
 - **HTTP entre o gateway e a EC2**: o certificado fica na borda, não no nó. Do cliente até o gateway é HTTPS.
+- **SES em sandbox**, de propósito: só recebe e-mail quem tem o endereço verificado. Os clientes fictícios não geram e-mail para estranhos.
 - **Reembolso pela API no sandbox**: o Mercado Pago recusa a chamada do vendedor de teste. Em hml o reembolso é feito pelo painel; o automático é demonstrado localmente, com o simulador.
