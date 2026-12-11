@@ -7,6 +7,7 @@ Repositório compartilhado da organização para a Fase 4 do Tech Challenge SOAT
 | Caminho | Descrição |
 |---|---|
 | `.github/workflows/python-service-ci.yml` | CI reutilizável dos microsserviços Python: lint, formatação, Bandit e pip-audit, testes com gate de 80%, renderização dos manifests Kustomize, análise SonarQube Cloud com quality gate e build da imagem Docker. Em push: publica a imagem no GHCR e faz o deploy no k3s (`develop` -> `hml`, `main` -> `prod`) |
+| `.github/workflows/terraform-apply.yml` | Terraform dos 6 repositórios com infra: `plan` com role de leitura, aprovação no environment `infra` e `apply` daquele mesmo plano. O arquivo do plano fica no bucket privado do state, porque pode conter segredos |
 | [`profile/README.md`](profile/README.md) | Página da organização, com o diagrama geral |
 | [`docs/arquitetura.md`](docs/arquitetura.md) | Divisão dos serviços, comunicação, saga, tecnologias e decisões |
 
@@ -50,4 +51,4 @@ Exceção consciente à regra "só chama `poe`": o deploy depende de credenciais
 
 - Actions fixadas por SHA de commit, com a versão em comentário.
 - O workflow só chama tarefas `poe`. Nenhuma lógica de build fica escondida no YAML.
-- Mudanças aqui afetam todos os serviços: abrir PR para `develop`, validar num serviço e promover para `main`.
+- Mudanças aqui afetam todos os serviços: todos usam a `main`. Abrir PR direto para ela.
